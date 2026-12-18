@@ -1,0 +1,111 @@
+# Use the matching sync-dev, sync-test or sync-prod entry point.
+# These are compile-time inputs. Never accept a queue-time service connection variable.
+parameters:
+  - name: target
+    type: string
+    values: [dev, test, prod]
+  - name: serviceConnection
+    type: string
+
+stages:
+  - stage: Validate
+    jobs:
+      - job: ValidateFabric
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: "3.12"
+          - script: python scripts/validate_fabric_repository.py --root . --require-fabric-items
+          - script: python -m unittest discover -s tests -p "test_*.py"
+          - script: pwsh -NoProfile -NonInteractive -File tests/test_fabric_sync.ps1
+
+  - stage: Sync_${{ parameters.target }}
+    dependsOn: Validate
+    # Manual queueing bypasses trigger filters. Keep an independent branch check here.
+    ${{ if eq(parameters.target, 'prod') }}:
+      condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    ${{ else }}:
+      condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/${{ parameters.target }}'))
+    lockBehavior: sequential
+    jobs:
+      - deployment: SyncFabric
+        pool:
+          vmImage: ubuntu-latest
+        environment: fabric-${{ parameters.target }}
+        variables:
+          - group: fabric-${{ parameters.target }}
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: none
+                - checkout: self
+                - task: UsePythonVersion@0
+                  inputs:
+                    versionSpec: "3.12"
+                - task: AzureCLI@2
+                  displayName: Sync after protected resource checks
+                  env:
+                    FABRIC_WORKSPACE_ID: $(FABRIC_WORKSPACE_ID)
+                  inputs:
+                    azureSubscription: '${{ parameters.serviceConnection }}'
+                    scriptType: pscore
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      $ErrorActionPreference = 'Stop'
+                      $token = az account get-access-token --resource https://api.fabric.microsoft.com --query accessToken --output tsv
+                      if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($token)) {
+                          throw 'Could not acquire a Fabric access token.'
+                      }
+                      $params = @{
+                          WorkspaceId = $env:FABRIC_WORKSPACE_ID
+                          AccessToken = $token
+                          ExpectedRemoteCommit = $env:BUILD_SOURCEVERSION
+                          ExpectedBranch = $env:BUILD_SOURCEBRANCH
+                          ExpectedRepository = ($env:BUILD_REPOSITORY_NAME -split '/')[-1]
+                          OperationIdPath = "$env:AGENT_TEMPDIRECTORY/fabric-operation-id"
+                      }
+                      $result = & ./scripts/sync-fabric-from-git.ps1 @params -Execute -AllowIncomingOverride
+                      $result | Set-Content -LiteralPath "$env:AGENT_TEMPDIRECTORY/fabric-sync.json" -Encoding utf8
+                - pwsh: |
+                    $ErrorActionPreference = 'Stop'
+                    $file = "$env:BUILD_ARTIFACTSTAGINGDIRECTORY/release-evidence.json"
+                    $target = '${{ parameters.target }}'
+                    $risk = if ($target -eq 'prod') { 'high' } else { 'moderate' }
+                    # The job starting is not proof of a named human approval.
+                    $approval = if ($target -eq 'dev') { 'not-required' } else { 'pending' }
+                    $opts = @(
+                        '--release-id', "$target-$env:BUILD_BUILDID", '--environment', $target,
+                        '--workspace-id', $env:FABRIC_WORKSPACE_ID, '--source-branch', $env:BUILD_SOURCEBRANCH,
+                        '--commit', $env:BUILD_SOURCEVERSION, '--risk-level', $risk,
+                        '--change-summary', 'Workspace synchronization from Git', '--validation-status', 'passed',
+                        '--approval-kind', "fabric-$target", '--approval-status', $approval,
+                        '--pipeline-run', $env:BUILD_BUILDURI, '--out', $file
+                    )
+                    if ($env:AGENT_JOBSTATUS -eq 'Succeeded') {
+                        $opts += @('--sync-result', "$env:AGENT_TEMPDIRECTORY/fabric-sync.json")
+                    } else {
+                        $opts += '--sync-incomplete'
+                        $idFile = "$env:AGENT_TEMPDIRECTORY/fabric-operation-id"
+                        if (Test-Path -LiteralPath $idFile) {
+                            $opts += @('--operation-id', (Get-Content -LiteralPath $idFile -Raw).Trim())
+                        }
+                    }
+                    python scripts/create_release_evidence.py @opts
+                    if ($LASTEXITCODE -ne 0) { throw 'Evidence creation failed.' }
+                    python scripts/validate_release_evidence.py --file $file
+                    if ($LASTEXITCODE -ne 0) { throw 'Evidence validation failed.' }
+                    Write-Host '##vso[task.setvariable variable=evidenceReady]true'
+                  condition: succeededOrFailed()
+                  displayName: Record completed or interrupted sync
+                  env:
+                    FABRIC_WORKSPACE_ID: $(FABRIC_WORKSPACE_ID)
+                - task: PublishPipelineArtifact@1
+                  displayName: Publish validated evidence only
+                  condition: and(succeededOrFailed(), eq(variables['evidenceReady'], 'true'))
+                  inputs:
+                    targetPath: "$(Build.ArtifactStagingDirectory)/release-evidence.json"
+                    artifact: ${{ parameters.target }}-release-evidence

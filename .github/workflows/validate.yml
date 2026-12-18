@@ -24,3 +24,6 @@ jobs:
 
       - name: Run validation tests
         run: python -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Test Fabric Git sync with simulated responses
+        run: pwsh -NoProfile -NonInteractive -File tests/test_fabric_sync.ps1
