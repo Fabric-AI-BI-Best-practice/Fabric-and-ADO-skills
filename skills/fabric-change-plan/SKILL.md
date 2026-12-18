@@ -11,7 +11,7 @@ Create a change plan before modifying a Fabric item or Azure DevOps release defi
 
 Resolve the exact environment, workspace ID, connected branch, commit or pull request, Fabric item types, owner, desired business outcome, and recovery owner. Read ../../common/environment-contract.md.
 
-Remain read-only if any target field is unknown. Never guess a production workspace from a display name.
+Draft an offline plan with unresolved targets marked explicitly. Never guess a production workspace from a display name. For Bronze, Silver and Gold changes, use the [medallion matrix](../../templates/medallion-validation-matrix.md) and identify which layer owns each check.
 
 ## Classify risk
 
@@ -29,8 +29,8 @@ Start from ../../templates/change-plan.md. Include:
 4. Deterministic validation, smoke checks, and parity checks.
 5. Stop conditions, required Azure DevOps checks, and recovery steps.
 
-Prefer a small, reviewable pull request. Keep environment-specific IDs and credentials outside source control.
+For a report, identify its model and whether a visual needs a new dependency or license. For a model, list affected measures, roles and downstream reports. Use the [Microsoft skills map](../../docs/microsoft-skills.md) for item authoring. A Fabric Plan item is a different task from planning a release.
 
 ## Hand off
 
-Save the sanitized plan in the run output folder described by ../../AGENTS.md. Route release work to ../ado-fabric-release/SKILL.md and review work to ../ai-release-review/SKILL.md only after the plan is complete.
+Save the sanitized plan in the run output folder described by [AGENTS.md](../../AGENTS.md). Check the working tree with [item preflight](../fabric-item-preflight/SKILL.md) before routing to [release](../ado-fabric-release/SKILL.md) or [advisory review](../ai-release-review/SKILL.md).

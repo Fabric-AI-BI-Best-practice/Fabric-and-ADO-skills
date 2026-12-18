@@ -1,6 +1,8 @@
 # Medallion delivery pattern
 
-This is a public-safe delivery pattern informed by the supplied architecture plan. It preserves reusable Bronze, Silver, and Gold principles while omitting internal names, capacity figures, source-system details, and operational data.
+Separating ingestion, transformation and reporting lets a team change how it processes data without rebuilding every layer. Each layer needs a check that its downstream consumers can rely on.
+
+For example, Bronze can store incoming ERP records as they arrive. Silver standardizes dates and amounts and handles duplicates. Gold can then expose a shared fiscal calendar and measures to Power BI. To verify a calendar conversion, compare totals for the same dates and transactions before comparing individual periods. See the [report release walkthrough](microsoft-skills.md#a-report-change-from-planning-to-verification).
 
 ## Data product flow
 

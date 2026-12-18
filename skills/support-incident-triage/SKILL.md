@@ -25,7 +25,9 @@ Read ../../common/support-packet-contract.md and use ../../templates/support-inc
 
 ## Automated packet
 
-Use ../../scripts/create_support_packet.py to create a machine-readable skeleton. Attach links to approved log locations rather than copying raw logs. Use ../ai-release-review/SKILL.md only on sanitized packets and only for advisory analysis.
+Use [create_support_packet.py](../../scripts/create_support_packet.py) to create a machine-readable skeleton. For a failed build, use the [Microsoft build summary skill](../../docs/microsoft-skills.md) when available. Keep source logs inside Azure DevOps. Record the failed stage, operation ID and next check. For an unknown sync result, inspect the existing operation before any retry.
+
+Screen all fields for customer identifiers and personal information. Local pattern checks cannot establish that an incident packet is safe to share outside the authorized group.
 
 ## Closeout
 

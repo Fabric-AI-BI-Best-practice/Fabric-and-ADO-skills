@@ -1,6 +1,6 @@
 ---
 name: ai-release-review
-description: Perform independent, evidence-based AI review of Microsoft Fabric and Azure DevOps release plans without granting deployment authority. Use when a user asks to cross-check a Fabric change or release with Claude Code, Fable 5, Sol 5.6, another model, or an adversarial reviewer, and when the result must be auditable and safe for human approval.
+description: Independently review a sanitized Microsoft Fabric or Azure DevOps release plan, compare reviewer findings and flag missing proof. Use for an advisory review, separate from running deployment or approving a release.
 ---
 
 # AI release review
@@ -19,11 +19,15 @@ Read ../../common/ai-governance.md and ../../common/release-evidence-contract.md
 
 Use ../../templates/ai-review/request.example.json. Do not send secrets, data rows, workspace exports, unredacted logs, or credentials.
 
-## Run two independent reviews
+## Check the evidence first
+
+Run `python scripts/validate_release_evidence.py --file <record.json>` on a local release record. Distinguish a valid plan from a completed deployment. A pending approval, missing parity result or unresolved conflict must remain visible in the review.
+
+## Compare reviewers when requested
 
 Assign distinct author and reviewer roles. Do not let the reviewer see only a prior model verdict. Ask each reviewer to return structured findings with evidence, confidence, and a verdict of approve, revise, or escalate.
 
-Treat Claude Code, Fable 5, and Sol 5.6 as configurable labels until exact providers, model IDs, data-retention terms, and access methods are approved. Do not claim that this repository invokes any external model.
+Only send a packet to an approved reviewer with authorization for the specific content. Otherwise review locally and identify any missing independent assessment. This repository does not call external models.
 
 ## Resolve findings
 

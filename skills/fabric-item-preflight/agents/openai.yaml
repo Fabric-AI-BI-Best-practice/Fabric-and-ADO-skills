@@ -1,0 +1,4 @@
+interface:
+  display_name: "Fabric Item Preflight"
+  short_description: "Check Fabric Git items before a pull request"
+  default_prompt: "Use $fabric-item-preflight to check this checkout for Fabric metadata and identity problems offline."
