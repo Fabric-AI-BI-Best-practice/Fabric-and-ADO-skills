@@ -20,7 +20,7 @@ Read ../../common/release-evidence-contract.md. Collect:
 
 ## Verification rules
 
-- Fail verification if the remote commit differs from the approved commit.
+- Require both the remote commit and workspace head to match the approved commit, with no unresolved changes.
 - Fail verification if the Fabric operation is not in a successful terminal state.
 - Escalate if a smoke check is unavailable for a high-risk change.
 - Treat RLS, OLS, identities, data-source changes, refresh schedules, and schema deletions as explicit checks, not assumptions.
@@ -28,4 +28,6 @@ Read ../../common/release-evidence-contract.md. Collect:
 
 ## Output
 
-Append a concise, sanitized verification summary to the evidence package: pass, fail, or escalate; proof used; remaining uncertainty; and the recovery owner. Route an operational issue to ../support-incident-triage/SKILL.md.
+Preserve the original record. In a new evidence revision, record the actual approval references, named checks, their results and sanitized evidence. Require `python scripts/validate_release_evidence.py --file <revision.json> --require-verified` for a completed Git release. A pending attempt may pass the default structural check. The stricter check tests consistency only. Confirm approvals and results at their source.
+
+Report the outcome, remaining uncertainty and recovery owner. Route an operational issue to [support triage](../support-incident-triage/SKILL.md).

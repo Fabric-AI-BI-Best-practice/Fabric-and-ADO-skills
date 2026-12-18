@@ -5,7 +5,7 @@ description: Build or operate governed Azure DevOps pipelines that validate and 
 
 # Azure DevOps Fabric release
 
-Use Azure DevOps to orchestrate a controlled Fabric release, not to bypass Fabric or environment governance.
+Use this workflow for Azure Pipelines and Git-connected workspaces. For a native Fabric stage promotion or a read-only build summary, see the [Microsoft skills map](../../docs/microsoft-skills.md).
 
 ## Release design
 
@@ -28,13 +28,11 @@ Use an approved Entra-backed service connection or managed identity. Obtain shor
 
 Start with the templates in ../../templates/azure-pipelines. Before a run:
 
-1. Confirm the branch is allowed for the target.
-2. Confirm the variable group identifies one workspace only.
-3. Run repository validation and unit tests.
-4. Build a release-evidence record.
-5. Require Azure DevOps resource checks.
-6. Use ../fabric-git-sync/SKILL.md for the actual workspace update.
-7. Publish only sanitized evidence.
+1. For Azure Repos Git, confirm the validation pipeline is a branch build policy. Check the full ref even on manual runs.
+2. Confirm that the protected variable group identifies one workspace and the service connection belongs to that environment.
+3. Run [item preflight](../fabric-item-preflight/SKILL.md) and both offline test suites. Preserve the validation record.
+4. Require resource checks before the [Git update](../fabric-git-sync/SKILL.md). Copy the shared stages template with the chosen entry point.
+5. Publish the validated evidence file only. Require an actual approval reference for Test and Prod, then [verify](../fabric-release-verify/SKILL.md) before promotion.
 
 ## Failure behavior
 

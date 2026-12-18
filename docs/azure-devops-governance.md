@@ -14,6 +14,10 @@ For fabric-test and fabric-prod, configure:
 
 ## Pipeline responsibility
 
+For Azure Repos Git, add a build-validation branch policy for the PR pipeline. The YAML `pr` trigger applies to GitHub and Bitbucket Cloud. Keep branch control enabled on the protected environment even if the pipeline also checks the branch at runtime.
+
+Register only the `sync-dev.yml`, `sync-test.yml` or `sync-prod.yml` entry points you intend to use. They include `sync-stages.yml` at compile time. Replace each literal service connection placeholder and set `FABRIC_WORKSPACE_ID` in its corresponding protected group. Test and Prod approval fields remain pending until a reviewer records the actual approval and its reference.
+
 The YAML template should:
 
 - validate source artifacts before deployment;

@@ -16,18 +16,25 @@ steps:
       versionSpec: "3.12"
 
   - script: |
+      set -eu
       python scripts/create_support_packet.py \
-        --incident-id "$(INCIDENT_ID)" \
-        --severity "$(SEVERITY)" \
-        --environment "$(FABRIC_ENVIRONMENT)" \
-        --workspace-id "$(FABRIC_WORKSPACE_ID)" \
-        --sanitized-summary "$(SANITIZED_SUMMARY)" \
-        --pipeline-run "$(Build.BuildUri)" \
-        --out "$(Build.ArtifactStagingDirectory)/support-packet.json"
+        --incident-id "$INCIDENT_ID" \
+        --severity "$SEVERITY" \
+        --environment "$FABRIC_ENVIRONMENT" \
+        --workspace-id "$FABRIC_WORKSPACE_ID" \
+        --sanitized-summary "$SANITIZED_SUMMARY" \
+        --pipeline-run "$BUILD_BUILDURI" \
+        --out "$BUILD_ARTIFACTSTAGINGDIRECTORY/support-packet.json"
+    env:
+      INCIDENT_ID: $(INCIDENT_ID)
+      SEVERITY: $(SEVERITY)
+      FABRIC_ENVIRONMENT: $(FABRIC_ENVIRONMENT)
+      FABRIC_WORKSPACE_ID: $(FABRIC_WORKSPACE_ID)
+      SANITIZED_SUMMARY: $(SANITIZED_SUMMARY)
     displayName: Create sanitized support packet
 
   - task: PublishPipelineArtifact@1
     displayName: Publish support packet
     inputs:
-      targetPath: "$(Build.ArtifactStagingDirectory)"
+      targetPath: "$(Build.ArtifactStagingDirectory)/support-packet.json"
       artifact: support-packet

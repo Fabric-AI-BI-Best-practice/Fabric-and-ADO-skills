@@ -24,12 +24,6 @@ def main() -> int:
     parser.add_argument("--owner", default="unassigned")
     args = parser.parse_args()
 
-    sensitive_findings = find_sensitive_values(args.sanitized_summary, "$.summary")
-    if sensitive_findings or "://" in args.sanitized_summary:
-        parser.error(
-            "Use a sanitized summary without credentials, private-key material, secret-like values, or raw URLs."
-        )
-
     packet = {
         "incidentId": args.incident_id,
         "severity": args.severity,
@@ -44,6 +38,10 @@ def main() -> int:
         "nextAction": "Attach authorized log links, confirm severity, and follow the assigned runbook.",
     }
 
+    if find_sensitive_values(packet) or "://" in args.sanitized_summary:
+        parser.error("Remove secret-like values from all fields and raw URLs from the summary.")
+    if any(not value.strip() or value.startswith("$(") for value in packet.values() if isinstance(value, str)):
+        parser.error("Supply non-empty values and resolve pipeline variables before creating a packet.")
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(packet, indent=2) + "\n", encoding="utf-8")
     print(f"[PASS] Wrote sanitized support packet: {args.out}")

@@ -1,5 +1,6 @@
 # PR validation template for a Fabric solution repository.
-# Register this YAML in Azure DevOps after copying it into the solution repository.
+# For Azure Repos Git, register this pipeline as a branch build-validation policy.
+# The pr trigger below covers GitHub and Bitbucket Cloud.
 
 trigger: none
 
@@ -33,25 +34,29 @@ steps:
   - script: python -m unittest discover -s tests -p "test_*.py"
     displayName: Run repository tests
 
+  - script: pwsh -NoProfile -NonInteractive -File tests/test_fabric_sync.ps1
+    displayName: Exercise Git sync without contacting Fabric
+
   - script: |
+      set -eu
       python scripts/create_release_evidence.py \
-        --release-id "pr-validation-$(Build.BuildId)" \
+        --release-id "pr-validation-$BUILD_BUILDID" \
         --environment "validation" \
         --workspace-id "not-applicable" \
-        --source-branch "$(Build.SourceBranch)" \
-        --commit "$(Build.SourceVersion)" \
+        --source-branch "$BUILD_SOURCEBRANCH" \
+        --commit "$BUILD_SOURCEVERSION" \
         --risk-level "low" \
         --change-summary "Pull request validation only" \
         --validation-status "passed" \
         --approval-status "not-required" \
-        --pipeline-run "$(Build.BuildUri)" \
-        --out "$(Build.ArtifactStagingDirectory)/release-evidence.json"
+        --pipeline-run "$BUILD_BUILDURI" \
+        --out "$BUILD_ARTIFACTSTAGINGDIRECTORY/release-evidence.json"
       python scripts/validate_release_evidence.py \
-        --file "$(Build.ArtifactStagingDirectory)/release-evidence.json"
+        --file "$BUILD_ARTIFACTSTAGINGDIRECTORY/release-evidence.json"
     displayName: Create validation evidence
 
   - task: PublishPipelineArtifact@1
     displayName: Publish sanitized validation evidence
     inputs:
-      targetPath: "$(Build.ArtifactStagingDirectory)"
+      targetPath: "$(Build.ArtifactStagingDirectory)/release-evidence.json"
       artifact: validation-evidence

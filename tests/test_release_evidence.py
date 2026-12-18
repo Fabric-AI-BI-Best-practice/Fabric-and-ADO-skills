@@ -92,6 +92,9 @@ class ReleaseEvidenceTests(unittest.TestCase):
                 json.dumps(
                     {
                         "operationId": "operation-001",
+                        "workspaceId": "00000000-0000-0000-0000-000000000000",
+                        "sourceBranch": "refs/heads/test",
+                        "workspaceHead": "0000000000000000000000000000000000000000",
                         "operationStatus": "Succeeded",
                         "mode": "executed",
                         "remoteCommitHash": "0000000000000000000000000000000000000000",

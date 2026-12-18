@@ -1,6 +1,6 @@
 ---
 name: fabric-git-sync
-description: Safely synchronize a Microsoft Fabric workspace from its connected Git branch. Use when a user asks to update a Fabric workspace from Azure DevOps or GitHub, automate Fabric Git integration, inspect Git status, handle a Git-sync conflict, or run a Fabric deployment that uses the Update From Git API.
+description: Plan or run a controlled Update From Git for an already connected Microsoft Fabric workspace. Check the branch, repository, remote SHA and workspace changes. Use for Git sync and conflicts, excluding native deployment-pipeline stage promotions.
 ---
 
 # Fabric Git sync
@@ -20,13 +20,11 @@ Do not configure a new Git connection or initialize one during a release unless 
 
 ## Safe sync sequence
 
-1. Get Fabric Git status.
-2. Fail on conflicts, a remote commit mismatch, or an unexpected workspace target.
-3. Save sanitized status as release evidence.
-4. Run ../../scripts/sync-fabric-from-git.ps1 without execution first.
-5. Invoke execution only after validation and the environment gate are satisfied.
-6. Poll the Fabric long-running operation and record its operation ID and final state.
-7. Hand the result to ../fabric-release-verify/SKILL.md.
+1. Resolve the full ref, repository, approved commit and workspace. Check the organization, project and linked directory against the approved mapping.
+2. Plan first with the [read-only command](../../docs/fabric-git-release-flow.md#plan-a-sync). It checks the connection and status. A plan reads the service. For a local-only request, use [item preflight](../fabric-item-preflight/SKILL.md).
+3. Stop for a mismatched target, conflict, uncommitted workspace change or unknown result. Preserve the operation ID. On timeout, inspect that operation before retrying.
+4. Proceed only when the release and incoming changes are authorized. Execution rechecks status, skips an unchanged workspace, and polls accepted operations before verifying the head. Never use an alternate CLI to work around a blocked check.
+5. Send the sanitized result to [release verification](../fabric-release-verify/SKILL.md). A clean Git state still needs workload-specific tests.
 
 ## Conflict handling
 

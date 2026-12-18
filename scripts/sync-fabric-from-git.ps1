@@ -1,211 +1,179 @@
+#requires -Version 7.2
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
-    [Parameter(Mandatory = $true)]
-    [ValidatePattern('^[0-9a-fA-F-]{36}$')]
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$')]
     [string] $WorkspaceId,
-
-    [Parameter(Mandatory = $true)]
-    [ValidateNotNullOrEmpty()]
-    [string] $AccessToken,
-
-    [Parameter(Mandatory = $true)]
-    [ValidateNotNullOrEmpty()]
-    [string] $ExpectedRemoteCommit,
-
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string] $AccessToken,
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string] $ExpectedRemoteCommit,
+    [Parameter(Mandatory)][ValidatePattern('^refs/heads/\S+$')][string] $ExpectedBranch,
+    [string] $ExpectedRepository,
     [switch] $Execute,
-
     [switch] $AllowIncomingOverride,
-
-    [ValidateRange(30, 3600)]
-    [int] $TimeoutSeconds = 900
+    [ValidateRange(30, 3600)][int] $TimeoutSeconds = 900,
+    [string] $OperationIdPath
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$FabricApiBase = 'https://api.fabric.microsoft.com/v1'
+$base = 'https://api.fabric.microsoft.com/v1'
+$git = "workspaces/$WorkspaceId/git"
+$deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
 
-function Invoke-FabricRequest {
-    param(
-        [Parameter(Mandatory = $true)]
-        [ValidateSet('GET', 'POST')]
-        [string] $Method,
-
-        [Parameter(Mandatory = $true)]
-        [string] $Uri,
-
-        [object] $Body
-    )
-
-    $headers = @{
-        Authorization = "Bearer $AccessToken"
-        Accept = 'application/json'
-    }
-
-    if ($null -ne $Body) {
-        $json = $Body | ConvertTo-Json -Depth 10 -Compress
-        return Invoke-WebRequest -Method $Method -Uri $Uri -Headers $headers -ContentType 'application/json' -Body $json -UseBasicParsing
-    }
-
-    return Invoke-WebRequest -Method $Method -Uri $Uri -Headers $headers -UseBasicParsing
-}
-
-function Get-ResponseHeader {
-    param(
-        [Parameter(Mandatory = $true)]
-        [object] $Response,
-
-        [Parameter(Mandatory = $true)]
-        [string] $Name
-    )
-
+function Get-Header($Response, [string] $Name) {
     $value = $Response.Headers[$Name]
-    if ($null -eq $value) {
-        return $null
-    }
-    return [string] $value
+    if ($null -ne $value) { return [string] @($value)[0] }
 }
 
-function Convert-ResponseContent {
-    param([Parameter(Mandatory = $true)][object] $Response)
-
-    if ([string]::IsNullOrWhiteSpace([string] $Response.Content)) {
-        return $null
+function Wait-Retry($Response) {
+    $header = Get-Header $Response 'Retry-After'
+    $delay = if ($header -match '^[0-9]+$') { [Math]::Max(1, [int]$header) } else { 15 }
+    if ([datetime]::UtcNow.AddSeconds($delay) -ge $deadline) {
+        throw 'Fabric wait exceeds the timeout. Inspect the operation before retrying.'
     }
-    return $Response.Content | ConvertFrom-Json
+    Start-Sleep -Seconds $delay
 }
 
-function Wait-FabricOperation {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string] $OperationUri,
-
-        [Parameter(Mandatory = $true)]
-        [int] $Timeout
-    )
-
-    $deadline = [DateTime]::UtcNow.AddSeconds($Timeout)
+function Invoke-FabricRequest([string] $Path, [hashtable] $Body) {
+    # Only locally constructed paths run with an Authorization header. Never follow redirects.
     do {
-        $response = Invoke-FabricRequest -Method 'GET' -Uri $OperationUri
-        $body = Convert-ResponseContent -Response $response
-        $state = $null
-        if ($null -ne $body) {
-            if ($null -ne $body.status) {
-                $state = [string] $body.status
-            }
-            elseif ($null -ne $body.state) {
-                $state = [string] $body.state
-            }
+        $remaining = [int][Math]::Ceiling(($deadline - [datetime]::UtcNow).TotalSeconds)
+        if ($remaining -lt 1) { throw 'Fabric sync timed out. Inspect the operation before retrying.' }
+        $request = @{
+            Uri = "$base/$Path"
+            Method = 'GET'
+            Headers = @{ Authorization = "Bearer $AccessToken"; Accept = 'application/json' }
+            MaximumRedirection = 0
+            SkipHttpErrorCheck = $true
+            TimeoutSec = $remaining
         }
-
-        if ($response.StatusCode -eq 200 -and $state -in @('Succeeded', 'Completed')) {
-            return [pscustomobject]@{ State = 'succeeded'; Response = $response; Body = $body }
+        if ($Body) {
+            $request.Method = 'POST'
+            $request.ContentType = 'application/json'
+            $request.Body = $Body | ConvertTo-Json -Depth 8 -Compress
         }
-        if ($state -in @('Failed', 'Cancelled', 'Canceled')) {
-            throw "Fabric operation ended in state '$state'. Inspect the Fabric operation result before retrying."
+        try { $response = Invoke-WebRequest @request }
+        catch { throw 'Fabric request failed. Check the operation and connection before retrying.' }
+        if ($response.StatusCode -eq 429 -and -not $Body) {
+            Wait-Retry $response
+            continue
         }
-        if ([DateTime]::UtcNow -ge $deadline) {
-            throw "Timed out waiting for Fabric operation after $Timeout seconds. Do not retry blindly; inspect the operation first."
+        if ($response.StatusCode -notin 200, 202) {
+            throw "Fabric returned HTTP $($response.StatusCode). Inspect the run before retrying."
         }
-
-        $retryAfter = Get-ResponseHeader -Response $response -Name 'Retry-After'
-        $delay = 15
-        if ($retryAfter -match '^[0-9]+$') {
-            $delay = [Math]::Max(1, [int] $retryAfter)
-        }
-        Start-Sleep -Seconds $delay
+        return $response
     } while ($true)
 }
 
-function Get-FabricGitStatus {
-    $uri = "$FabricApiBase/workspaces/$WorkspaceId/git/status"
+function Read-Response($Response) {
+    if ($Response.StatusCode -ne 200) { throw 'Expected a completed Fabric response.' }
+    try { $value = $Response.Content | ConvertFrom-Json -AsHashtable -NoEnumerate }
+    catch { throw 'Fabric returned malformed JSON.' }
+    if ($value -isnot [System.Collections.IDictionary]) { throw 'Expected a Fabric result object.' }
+    return $value
+}
 
-    for ($attempt = 0; $attempt -lt 3; $attempt++) {
-        $response = Invoke-FabricRequest -Method 'GET' -Uri $uri
-        if ($response.StatusCode -eq 200) {
-            return Convert-ResponseContent -Response $response
+function Get-OperationId($Response) {
+    $id = Get-Header $Response 'x-ms-operation-id'
+    if (-not $id) {
+        $location = Get-Header $Response 'Location'
+        if ($location -match '^https://api\.fabric\.microsoft\.com/(?:v1/)?operations/([a-f0-9-]{36})$') {
+            $id = $Matches[1]
         }
-        if ($response.StatusCode -eq 202) {
-            $location = Get-ResponseHeader -Response $response -Name 'Location'
-            if ([string]::IsNullOrWhiteSpace($location)) {
-                throw 'Fabric Git status returned 202 without a Location header.'
-            }
-            Wait-FabricOperation -OperationUri $location -Timeout $TimeoutSeconds | Out-Null
-            continue
-        }
-        throw "Unexpected Fabric Git status response: HTTP $($response.StatusCode)."
     }
-
-    throw 'Fabric Git status did not return a completed result after polling.'
+    if (-not $id -or $id -notmatch '^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$') {
+        throw 'Fabric returned 202 without a valid operation ID.'
+    }
+    return $id
 }
 
-$status = Get-FabricGitStatus
-if ($null -eq $status -or [string]::IsNullOrWhiteSpace([string] $status.remoteCommitHash)) {
-    throw 'Fabric Git status did not contain a remote commit hash.'
-}
-if ([string]::IsNullOrWhiteSpace([string] $status.workspaceHead)) {
-    throw 'Fabric Git status did not contain a workspace head. Initialize the connection through an approved setup process, not this release helper.'
-}
-if ([string] $status.remoteCommitHash -ne $ExpectedRemoteCommit) {
-    throw "Remote commit mismatch. Expected '$ExpectedRemoteCommit' but Fabric reports '$($status.remoteCommitHash)'."
-}
-
-$changes = @()
-if ($null -ne $status.changes) {
-    $changes = @($status.changes)
-}
-$conflicts = @($changes | Where-Object { [string] $_.conflictType -eq 'Conflict' })
-if ($conflicts.Count -gt 0) {
-    throw "Fabric Git status contains $($conflicts.Count) conflict(s). Reconcile the source of truth before synchronization."
+function Wait-Operation($Initial, [string] $Id) {
+    $response = $Initial
+    do {
+        Wait-Retry $response
+        $response = Invoke-FabricRequest "operations/$Id"
+        $state = (Read-Response $response)['status']
+        if ($state -eq 'Succeeded') { return }
+        if ($state -in 'Failed', 'Cancelled', 'Canceled') { throw "Fabric operation $Id failed or was cancelled." }
+        if ($state -notin 'NotStarted', 'Running') { throw "Unknown state for Fabric operation $Id." }
+    } while ($true)
 }
 
+function Get-GitStatus {
+    $response = Invoke-FabricRequest "$git/status"
+    if ($response.StatusCode -eq 202) {
+        $id = Get-OperationId $response
+        Wait-Operation $response $id
+        $response = Invoke-FabricRequest "operations/$id/result"
+    }
+    $status = Read-Response $response
+    if ($status['remoteCommitHash'] -isnot [string] -or $status.remoteCommitHash -ne $ExpectedRemoteCommit) {
+        throw 'Remote commit mismatch.'
+    }
+    if ($status['workspaceHead'] -isnot [string] -or $status.workspaceHead -notmatch '^[0-9a-f]{40}$') {
+        throw 'Missing or invalid workspace head.'
+    }
+    if ($status['changes'] -isnot [array]) { throw 'Missing or invalid Git change list.' }
+    foreach ($change in $status['changes']) {
+        if ($change -isnot [System.Collections.IDictionary] -or $change['conflictType'] -ne 'None') {
+            throw 'Conflict or unrecognized change. Reconcile the workspace and branch first.'
+        }
+        if ($change['workspaceChange']) { throw 'Uncommitted workspace change. Preserve it before sync.' }
+        if ($change['remoteChange'] -notin 'Added', 'Modified', 'Deleted') { throw 'Unknown remote change.' }
+    }
+    return $status
+}
+
+if ($Execute -and -not $AllowIncomingOverride) {
+    throw 'Execution requires an explicit -AllowIncomingOverride decision.'
+}
+$connection = Read-Response (Invoke-FabricRequest "$git/connection")
+if ($connection['gitConnectionState'] -ne 'ConnectedAndInitialized') { throw 'Git connection is not initialized.' }
+$provider = $connection['gitProviderDetails']
+if ($provider -isnot [System.Collections.IDictionary] -or $provider['branchName'] -isnot [string] -or
+    $provider['branchName'] -cne $ExpectedBranch.Substring('refs/heads/'.Length)) {
+    throw 'Connected Git branch mismatch.'
+}
+if ($ExpectedRepository -and ($provider['repositoryName'] -isnot [string] -or
+    $provider['repositoryName'] -cne $ExpectedRepository)) {
+    throw 'Connected Git repository mismatch.'
+}
+
+$status = Get-GitStatus
 $result = [ordered]@{
     workspaceId = $WorkspaceId
+    sourceBranch = $ExpectedBranch
     expectedRemoteCommit = $ExpectedRemoteCommit
-    remoteCommitHash = [string] $status.remoteCommitHash
-    workspaceHead = [string] $status.workspaceHead
-    changeCount = $changes.Count
+    remoteCommitHash = $status.remoteCommitHash
+    workspaceHead = $status.workspaceHead
+    changeCount = $status.changes.Count
     mode = 'planned'
     operationId = $null
     operationStatus = 'planned'
 }
 
-if (-not $Execute) {
-    $result | ConvertTo-Json -Depth 6
-    return
-}
-if (-not $AllowIncomingOverride) {
-    throw 'Execution requires -AllowIncomingOverride because Fabric needs explicit consent to apply incoming Git changes.'
-}
-if (-not $PSCmdlet.ShouldProcess("Fabric workspace $WorkspaceId", "Update from commit $ExpectedRemoteCommit")) {
-    $result | ConvertTo-Json -Depth 6
-    return
-}
-
-$body = @{
-    workspaceHead = [string] $status.workspaceHead
-    remoteCommitHash = [string] $status.remoteCommitHash
-    options = @{
-        allowOverrideItems = $true
+if ($Execute -and $PSCmdlet.ShouldProcess("Fabric workspace $WorkspaceId", "Sync $ExpectedRemoteCommit")) {
+    if ($status.workspaceHead -eq $ExpectedRemoteCommit -and $status.changes.Count -eq 0) {
+        $result.mode = 'unchanged'
+    } else {
+        $body = @{
+            workspaceHead = $status.workspaceHead
+            remoteCommitHash = $status.remoteCommitHash
+            options = @{ allowOverrideItems = $true }
+        }
+        $update = Invoke-FabricRequest "$git/updateFromGit" $body
+        $result.mode = 'executed'
+        if ($update.StatusCode -eq 202) {
+            $result.operationId = Get-OperationId $update
+            if ($OperationIdPath) { Set-Content -LiteralPath $OperationIdPath -Value $result.operationId -Encoding utf8 }
+            Wait-Operation $update $result.operationId
+        }
+        # Wait for terminal success before asking Git for status again.
+        $after = Get-GitStatus
+        if ($after.workspaceHead -ne $ExpectedRemoteCommit -or $after.changes.Count) {
+            throw 'Post-sync Git state is not clean at the requested commit. Stop promotion.'
+        }
+        $result.workspaceHead = $after.workspaceHead
     }
-}
-$updateUri = "$FabricApiBase/workspaces/$WorkspaceId/git/updateFromGit"
-$updateResponse = Invoke-FabricRequest -Method 'POST' -Uri $updateUri -Body $body
-$result.mode = 'executed'
-$result.operationId = Get-ResponseHeader -Response $updateResponse -Name 'x-ms-operation-id'
-
-if ($updateResponse.StatusCode -eq 202) {
-    $location = Get-ResponseHeader -Response $updateResponse -Name 'Location'
-    if ([string]::IsNullOrWhiteSpace($location)) {
-        throw 'Fabric Update From Git returned 202 without a Location header.'
-    }
-    $operation = Wait-FabricOperation -OperationUri $location -Timeout $TimeoutSeconds
-    $result.operationStatus = [string] $operation.State
-}
-elseif ($updateResponse.StatusCode -eq 200) {
     $result.operationStatus = 'succeeded'
 }
-else {
-    throw "Unexpected Fabric Update From Git response: HTTP $($updateResponse.StatusCode)."
-}
-
 $result | ConvertTo-Json -Depth 6
