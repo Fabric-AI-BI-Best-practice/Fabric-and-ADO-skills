@@ -9,27 +9,49 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from validate_release_evidence import OPERATION_STATUSES, validate
 
-def _load_sync_result(path: Path | None) -> dict[str, Any]:
+
+def _load_sync_result(path: Path | None, workspace: str, commit: str, branch: str) -> dict[str, Any]:
     if path is None:
         return {
             "operationId": None,
             "status": "not-run",
             "details": "No Fabric sync result was supplied.",
         }
-    result = json.loads(path.read_text(encoding="utf-8"))
+    result = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(result, dict):
+        raise ValueError("Expected a sync object.")
+    if str(result.get("workspaceId", "")).casefold() != workspace.casefold():
+        raise ValueError("Sync result does not match the evidence workspace.")
+    if str(result.get("remoteCommitHash", "")).casefold() != commit.casefold():
+        raise ValueError("Sync result does not match the evidence commit.")
+    if "expectedRemoteCommit" in result and str(result["expectedRemoteCommit"]).casefold() != commit.casefold():
+        raise ValueError("Expected commit does not match the evidence commit.")
+    if result.get("sourceBranch") != branch:
+        raise ValueError("Sync result does not match the evidence branch.")
+    count = result.get("changeCount")
+    if type(count) is not int or count < 0:
+        raise ValueError("Invalid sync change count.")
+    mode = result.get("mode")
+    if mode not in ("planned", "executed", "unchanged"):
+        raise ValueError("Invalid sync mode.")
     status = str(result.get("operationStatus", "unknown")).lower()
     if status == "completed":
         status = "succeeded"
-    if status not in {"not-run", "planned", "running", "succeeded", "failed", "unknown"}:
+    if status not in OPERATION_STATUSES:
         status = "unknown"
+    if mode == "planned" and status != "planned":
+        raise ValueError("A plan cannot attest to an executed operation.")
+    if status == "succeeded" and str(result.get("workspaceHead")).casefold() != commit.casefold():
+        raise ValueError("The workspace head does not match the evidence commit.")
+    if mode == "unchanged" and (count or status != "succeeded" or result.get("operationId")):
+        raise ValueError("Invalid unchanged workspace result.")
     return {
         "operationId": result.get("operationId"),
         "status": status,
         "details": (
-            f"Mode={result.get('mode', 'unknown')}; "
-            f"remoteCommitHash={result.get('remoteCommitHash', 'unknown')}; "
-            f"changeCount={result.get('changeCount', 'unknown')}"
+            f"Mode={mode}; remoteCommitHash={commit}; changeCount={count}"
         ),
     }
 
@@ -46,6 +68,9 @@ def main() -> int:
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--pipeline-run", default="")
     parser.add_argument("--sync-result", type=Path)
+    parser.add_argument("--sync-incomplete", action="store_true",
+                        help="Record a blocked or interrupted attempt without claiming a known Fabric state.")
+    parser.add_argument("--operation-id", help="Operation ID captured before an interrupted sync.")
     parser.add_argument("--validation-name", default="pipeline-validation")
     parser.add_argument(
         "--validation-status",
@@ -60,6 +85,17 @@ def main() -> int:
     )
     parser.add_argument("--recovery-plan", default="Stop promotion and follow the approved recovery owner.")
     args = parser.parse_args()
+    if args.sync_incomplete and args.sync_result:
+        parser.error("Supply either a sync result or --sync-incomplete.")
+    if args.operation_id and not args.sync_incomplete:
+        parser.error("--operation-id requires --sync-incomplete.")
+    try:
+        operation = _load_sync_result(args.sync_result, args.workspace_id, args.commit, args.source_branch)
+    except (OSError, ValueError) as exc:
+        parser.error(f"Cannot use sync result: {exc}")
+    if args.sync_incomplete:
+        operation = {"operationId": args.operation_id, "status": "unknown",
+                     "details": "Sync did not complete. Inspect the pipeline and Fabric state before retrying."}
 
     record: dict[str, Any] = {
         "releaseId": args.release_id,
@@ -81,10 +117,10 @@ def main() -> int:
             {
                 "kind": args.approval_kind,
                 "status": args.approval_status,
-                "reference": args.pipeline_run or "Not supplied",
+                **({"reference": args.pipeline_run} if args.pipeline_run else {}),
             }
         ],
-        "fabricOperation": _load_sync_result(args.sync_result),
+        "fabricOperation": operation,
         "verification": {
             "status": "pending",
             "checks": [
@@ -100,6 +136,9 @@ def main() -> int:
     if args.pipeline_run:
         record["pipelineRun"] = args.pipeline_run
 
+    errors = validate(record)
+    if errors:
+        parser.error("Refusing to write invalid release evidence: " + ", ".join(errors))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     print(f"[PASS] Wrote release evidence: {args.out}")
